@@ -19,6 +19,8 @@ const HOST = process.env.MCP_HOST ?? "0.0.0.0";
 const MCP_PUBLIC_URL = process.env.MCP_PUBLIC_URL?.trim() || `http://localhost:${PORT}/mcp`;
 const WORKSPACES_ROOT = path.resolve(process.env.MCP_WORKSPACES_ROOT ?? process.env.MCP_WORKSPACE_ROOT ?? path.join(process.cwd(), "workspaces"));
 const MAX_INLINE_BYTES = Number(process.env.MCP_MAX_INLINE_BYTES ?? 1_000_000);
+const GIT_WRITE_ENABLED = (process.env.MCP_GIT_WRITE_ENABLED ?? "").trim() === "true";
+const GIT_PUSH_ENABLED = (process.env.MCP_GIT_PUSH_ENABLED ?? "").trim() === "true";
 const OAUTH_ISSUER = process.env.OAUTH_ISSUER?.trim() || "";
 const OAUTH_AUDIENCE = process.env.OAUTH_AUDIENCE?.trim() || "";
 const OAUTH_JWKS_URL = process.env.OAUTH_JWKS_URL?.trim() || "";
@@ -269,6 +271,19 @@ async function walkFiles(dir, baseDir, options, results = []) {
   }
 
   return results;
+}
+
+function assertGitWriteEnabled() {
+  if (!GIT_WRITE_ENABLED) throw new Error("Git write disabled.");
+}
+
+function assertGitPushEnabled() {
+  if (!GIT_WRITE_ENABLED || !GIT_PUSH_ENABLED) throw new Error("Git push disabled.");
+}
+
+function normalizeGitPaths(paths) {
+  if (!Array.isArray(paths) || paths.length === 0) throw new Error("paths debe contener al menos una ruta relativa.");
+  return paths.map((p) => normalizeRelativePath(p, { allowWorkspaceRoot: true }));
 }
 
 function registerTools(server, workspaceContext) {
@@ -608,6 +623,56 @@ function registerTools(server, workspaceContext) {
           status: shortStatus.trim()
         }
       };
+    }
+  );
+
+  server.registerTool(
+    "git_add",
+    {
+      title: "Git add",
+      description: "Agrega archivos al indice Git.",
+      inputSchema: { paths: z.array(z.string().min(1)).min(1) },
+      outputSchema: { paths: z.array(z.string()), status: z.string() }
+    },
+    async ({ paths }) => {
+      assertGitWriteEnabled();
+      const safePaths = normalizeGitPaths(paths);
+      await execFileAsync("git", ["add", "--", ...safePaths], { cwd: workspaceRoot });
+      const { stdout: status } = await execFileAsync("git", ["status", "--short"], { cwd: workspaceRoot });
+      return { content: [{ type: "text", text: status.trim() || "(working tree limpio)" }], structuredContent: { paths: safePaths, status: status.trim() } };
+    }
+  );
+
+  server.registerTool(
+    "git_commit",
+    {
+      title: "Git commit",
+      description: "Crea un commit Git.",
+      inputSchema: { message: z.string().min(1).max(500) },
+      outputSchema: { committed: z.boolean(), stdout: z.string(), stderr: z.string() }
+    },
+    async ({ message }) => {
+      assertGitWriteEnabled();
+      const result = await execFileAsync("git", ["commit", "-m", message], { cwd: workspaceRoot, maxBuffer: 10 * 1024 * 1024 });
+      return { content: [{ type: "text", text: [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || "Commit creado." }], structuredContent: { committed: true, stdout: result.stdout, stderr: result.stderr } };
+    }
+  );
+
+  server.registerTool(
+    "git_push",
+    {
+      title: "Git push",
+      description: "Publica commits al remoto Git configurado.",
+      inputSchema: { remote: z.string().optional().default("origin"), branch: z.string().optional() },
+      outputSchema: { pushed: z.boolean(), remote: z.string(), branch: z.string(), stdout: z.string(), stderr: z.string() }
+    },
+    async ({ remote, branch }) => {
+      assertGitPushEnabled();
+      const selectedRemote = remote?.trim() || "origin";
+      const selectedBranch = branch?.trim() || (await execFileAsync("git", ["branch", "--show-current"], { cwd: workspaceRoot })).stdout.trim();
+      if (!selectedBranch) throw new Error("No se pudo resolver la rama actual.");
+      const result = await execFileAsync("git", ["push", selectedRemote, selectedBranch], { cwd: workspaceRoot, maxBuffer: 10 * 1024 * 1024 });
+      return { content: [{ type: "text", text: [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || "Push completado." }], structuredContent: { pushed: true, remote: selectedRemote, branch: selectedBranch, stdout: result.stdout, stderr: result.stderr } };
     }
   );
 }

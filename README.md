@@ -21,7 +21,7 @@ El servidor debe exponer un único endpoint:
 Ejemplo público esperado:
 
 ```text
-https://mcpdocs.at-once.cl/mcp
+https://docs.at-once.cl/mcp
 ```
 
 Cada usuario autenticado por Cloudflare Access debe operar solo dentro de su propio workspace.
@@ -278,6 +278,10 @@ OAUTH_ISSUER=https://at-once.cloudflareaccess.com
 OAUTH_AUDIENCE=replace-with-cloudflare-access-aud-tag
 OAUTH_JWKS_URL=https://at-once.cloudflareaccess.com/cdn-cgi/access/certs
 OAUTH_REQUIRED_SCOPES=
+
+# Git write tools are disabled by default.
+MCP_GIT_WRITE_ENABLED=false
+MCP_GIT_PUSH_ENABLED=false
 ```
 
 Notas:
@@ -321,6 +325,9 @@ El servidor debe exponer al menos estas tools, todas operando dentro del workspa
 | `stat_path` | Devuelve metadata dentro del workspace del usuario. |
 | `search_files` | Busca archivos por nombre o contenido dentro del workspace del usuario. |
 | `git_status` | Muestra estado Git si el workspace lo permite. |
+| `git_add` | Agrega rutas permitidas al indice Git del workspace autenticado. |
+| `git_commit` | Crea un commit Git dentro del workspace autenticado. |
+| `git_push` | Publica commits al remoto configurado del workspace autenticado, solo si esta habilitado por variable de entorno. |
 
 Cada tool debe declarar `inputSchema` y `outputSchema`.
 
@@ -363,6 +370,9 @@ El proyecto se considera aceptado cuando:
 - [ ] todas las tools usan el workspace calculado por request;
 - [ ] ninguna tool usa una raíz global compartida como workspace final;
 - [ ] todas las tools tienen `outputSchema`;
+- [ ] `git_add`, `git_commit` y `git_push` existen si se habilita operacion Git de escritura;
+- [ ] `git_add` y `git_commit` requieren `MCP_GIT_WRITE_ENABLED=true`;
+- [ ] `git_push` requiere `MCP_GIT_WRITE_ENABLED=true` y `MCP_GIT_PUSH_ENABLED=true`;
 - [ ] la expiración de sesión no borra datos.
 
 ---
