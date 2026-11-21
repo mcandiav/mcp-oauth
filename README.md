@@ -422,3 +422,58 @@ Este README debe actualizarse antes o junto con cualquier cambio relevante de:
 - comportamiento multiusuario.
 
 Si existe contradicción entre código y README, el entregable no debe considerarse cerrado hasta corregir la contradicción.
+
+---
+
+## 18. Pendiente de implementacion: Git por directorio relativo (2026-11-21)
+
+**Estado: PENDIENTE. Solo decision y requisitos documentados; no implementado ni desplegado.**
+
+### Objetivo
+
+Permitir que las herramientas Git operen sobre repositorios ubicados en subdirectorios del workspace **del usuario autenticado**, sin obligar a que el repositorio este en la raiz del workspace y sin alterar el aislamiento multiusuario actual.
+
+### Contrato requerido
+
+- Incorporar el parametro opcional `relative_dir` (por defecto `"."`) a `git_status`, `git_diff`, `git_add`, `git_commit` y `git_push`.
+- Implementar `git_diff`, que actualmente no existe en `mcp-oauth/server.mjs`.
+- Resolver `relative_dir` **despues** de validar el JWT de Cloudflare y calcular el workspace correspondiente al email. El directorio de trabajo (`cwd`) de cada operacion Git debe ser el repositorio seleccionado dentro de ese workspace.
+- Mantener las opciones y respuestas actuales de las herramientas compatibles con los clientes existentes; no hacer obligatorio `relative_dir`.
+- `git_add` debe seguir recibiendo rutas relativas al repositorio seleccionado y conservar sus comprobaciones de seguridad.
+- Rechazar directorios absolutos, traversal, enlaces simbolicos que escapen del workspace y rutas que apunten a repositorios de otros usuarios.
+- Verificar que el directorio seleccionado pertenece al repositorio previsto: no recorrer silenciosamente hasta un repositorio padre distinto ni permitir Git fuera del workspace. Considerar `GIT_DIR`, `GIT_WORK_TREE`, `core.worktree` y configuraciones externas que puedan alterar la raiz efectiva; no aceptar overrides peligrosos del cliente.
+- Conservar `MCP_GIT_WRITE_ENABLED` para `git_add`/`git_commit` y `MCP_GIT_PUSH_ENABLED` adicionalmente para `git_push`; no ampliar permisos por introducir `relative_dir`.
+- Conservar autenticacion OAuth, validacion JWT, aislamiento por email y auditoria. Registrar en auditoria el directorio relativo seleccionado sin exponer tokens ni secretos.
+
+### Ejemplo esperado
+
+```text
+Usuario autenticado -> /workspaces/usuario_a/
+relative_dir = "proyecto-a"
+git_status -> ejecuta Git solo en /workspaces/usuario_a/proyecto-a/
+
+relative_dir omitido -> "."
+git_status -> comportamiento anterior sobre /workspaces/usuario_a/
+```
+
+### Verificaciones previas a cualquier despliegue
+
+1. Confirmar rama, estado Git y diferencias pendientes en el proyecto `mcp-oauth`; no mezclar cambios ajenos.
+2. Verificar la imagen y configuracion efectivas de EasyPanel y reconciliar `docker-compose.yml` con el modelo multiusuario documentado.
+3. Revisar el montaje real de workspaces, permisos del usuario del contenedor, disponibilidad de Git y posible impacto del despliegue.
+4. Ejecutar pruebas unitarias/integracion de rutas validas, `relative_dir="."`, repo anidado, repo inexistente, traversal, symlinks, identidad cruzada, Git con worktree externo y permisos write/push deshabilitados.
+5. Confirmar que las operaciones sin permiso no modifican datos; las pruebas de escritura deben realizarse en repositorios descartables y aislados.
+6. Documentar los resultados y realizar un commit **solo de los archivos correspondientes a este cambio**, con identificacion de la rama; no desplegar sin autorizacion expresa.
+
+### Criterios de aceptacion adicionales
+
+- [ ] Las cinco herramientas Git admiten `relative_dir` opcional.
+- [ ] `git_diff` esta implementada y dispone de `inputSchema` y `outputSchema`.
+- [ ] El comportamiento actual sin `relative_dir` se mantiene.
+- [ ] Ninguna operacion Git accede fuera del workspace autorizado, tampoco por configuracion de Git o enlaces.
+- [ ] Dos usuarios no pueden operar sobre los repositorios del otro.
+- [ ] Los flags de autorizacion de escritura y push conservan su funcionamiento.
+- [ ] Pruebas completadas; README, codigo y despliegue quedan coherentes.
+
+**No modificar el servicio operativo, el Docker, Cloudflare ni los archivos de codigo como parte de esta tarea documental.**
+
