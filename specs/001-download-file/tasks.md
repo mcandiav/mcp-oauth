@@ -33,5 +33,5 @@
 
 ## Phase 6: Polish
 
-- [ ] T013 Commit aislado + push a GitHub (deploy collab lo hace Miguel)
+- [x] T013 Commit aislado + push a GitHub (deploy collab lo hace Miguel)
 - [ ] T014 Evidencia ChatGPT post-deploy: GO o NO GO documentado
