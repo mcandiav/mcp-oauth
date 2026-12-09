@@ -3,8 +3,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomUUID } from "node:crypto";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createHash, randomUUID } from "node:crypto";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { z } from "zod";
@@ -19,6 +19,8 @@ const HOST = process.env.MCP_HOST ?? "0.0.0.0";
 const MCP_PUBLIC_URL = process.env.MCP_PUBLIC_URL?.trim() || `http://localhost:${PORT}/mcp`;
 const WORKSPACES_ROOT = path.resolve(process.env.MCP_WORKSPACES_ROOT ?? process.env.MCP_WORKSPACE_ROOT ?? path.join(process.cwd(), "workspaces"));
 const MAX_INLINE_BYTES = Number(process.env.MCP_MAX_INLINE_BYTES ?? 1_000_000);
+const DOWNLOAD_MAX_BYTES = Number(process.env.MCP_DOWNLOAD_MAX_BYTES ?? 50_000_000);
+const DOWNLOAD_TOKEN_TTL_MS = Number(process.env.MCP_DOWNLOAD_TOKEN_TTL_MS ?? 15 * 60 * 1000);
 const GIT_WRITE_ENABLED = (process.env.MCP_GIT_WRITE_ENABLED ?? "").trim() === "true";
 const GIT_PUSH_ENABLED = (process.env.MCP_GIT_PUSH_ENABLED ?? "").trim() === "true";
 const OAUTH_ISSUER = process.env.OAUTH_ISSUER?.trim() || "";
@@ -28,6 +30,34 @@ const OAUTH_REQUIRED_SCOPES = (process.env.OAUTH_REQUIRED_SCOPES ?? "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
+
+/** @type {Map<string, { ownerKey: string, relativePath: string, fileName: string, mimeType: string, bytes: number, sha256: string, expiresAt: number }>} */
+const downloadTokens = new Map();
+
+const MIME_BY_EXT = {
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".json": "application/json",
+  ".csv": "text/csv",
+  ".html": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".bin": "application/octet-stream"
+};
 
 const SAFE_WORKSPACE_NAME_REGEX = /[^a-zA-Z0-9_.-]/g;
 
@@ -199,6 +229,40 @@ function isProbablyText(buffer) {
   return !buffer.includes(0);
 }
 
+function guessMimeType(fileName) {
+  const ext = path.extname(fileName).toLowerCase();
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+
+function sha256Hex(buffer) {
+  return createHash("sha256").update(buffer).digest("hex");
+}
+
+function auditEvent(payload) {
+  console.log(
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      ...payload
+    })
+  );
+}
+
+function purgeExpiredDownloadTokens(now = Date.now()) {
+  for (const [token, entry] of downloadTokens.entries()) {
+    if (entry.expiresAt <= now) downloadTokens.delete(token);
+  }
+}
+
+function buildDownloadUri(token) {
+  return `mcp-oauth://files/${token}`;
+}
+
+function parseDownloadTokenFromUri(uri) {
+  const value = typeof uri === "string" ? uri : uri.href;
+  const match = value.match(/^mcp-oauth:\/\/files\/([^/?#]+)$/i);
+  return match?.[1] || "";
+}
+
 function createPathResolver(workspaceRoot, workspaceRootReal) {
   async function verifyNoSymlinkEscape(targetPath, { mustExist } = { mustExist: false }) {
     const resolvedTarget = path.resolve(targetPath);
@@ -286,8 +350,110 @@ function normalizeGitPaths(paths) {
   return paths.map((p) => normalizeRelativePath(p, { allowWorkspaceRoot: true }));
 }
 
+function registerDownloadResource(server, workspaceContext) {
+  const { ownerKey, resolveSafePath } = workspaceContext;
+
+  server.registerResource(
+    "download-files",
+    new ResourceTemplate("mcp-oauth://files/{token}", { list: undefined }),
+    {
+      title: "Workspace binary download",
+      description: "Temporary authenticated binary download references for workspace files",
+      mimeType: "application/octet-stream"
+    },
+    async (uri, variables) => {
+      purgeExpiredDownloadTokens();
+      const token = String(variables?.token ?? parseDownloadTokenFromUri(uri) ?? "").trim();
+      if (!token) {
+        throw new Error("Recurso de descarga invalido.");
+      }
+
+      const entry = downloadTokens.get(token);
+      if (!entry) {
+        auditEvent({
+          tool: "resources/read",
+          email: ownerKey,
+          result: "error",
+          error: "unknown_or_expired_token"
+        });
+        throw new Error("Recurso desconocido o expirado.");
+      }
+
+      if (entry.ownerKey !== ownerKey) {
+        auditEvent({
+          tool: "resources/read",
+          email: ownerKey,
+          relative_path: entry.relativePath,
+          result: "error",
+          error: "owner_mismatch"
+        });
+        throw new Error("Recurso no autorizado para este usuario.");
+      }
+
+      if (entry.expiresAt <= Date.now()) {
+        downloadTokens.delete(token);
+        auditEvent({
+          tool: "resources/read",
+          email: ownerKey,
+          relative_path: entry.relativePath,
+          result: "error",
+          error: "expired_token"
+        });
+        throw new Error("Recurso expirado.");
+      }
+
+      const fullPath = await resolveSafePath(entry.relativePath);
+      const st = await fs.stat(fullPath);
+      if (!st.isFile()) {
+        throw new Error("El recurso ya no apunta a un archivo.");
+      }
+      if (st.size > DOWNLOAD_MAX_BYTES) {
+        throw new Error(`Archivo demasiado grande para descarga (${st.size} bytes).`);
+      }
+
+      const data = await fs.readFile(fullPath);
+      const digest = sha256Hex(data);
+      if (digest !== entry.sha256) {
+        auditEvent({
+          tool: "resources/read",
+          email: ownerKey,
+          relative_path: entry.relativePath,
+          result: "error",
+          error: "sha256_mismatch",
+          expected_sha256: entry.sha256,
+          actual_sha256: digest,
+          bytes: data.byteLength
+        });
+        throw new Error("El archivo cambio desde que se emitio la referencia.");
+      }
+
+      auditEvent({
+        tool: "resources/read",
+        email: ownerKey,
+        relative_path: entry.relativePath,
+        result: "ok",
+        bytes: data.byteLength,
+        sha256: digest,
+        mime_type: entry.mimeType
+      });
+
+      return {
+        contents: [
+          {
+            uri: typeof uri === "string" ? uri : uri.href,
+            mimeType: entry.mimeType,
+            blob: data.toString("base64")
+          }
+        ]
+      };
+    }
+  );
+}
+
 function registerTools(server, workspaceContext) {
-  const { workspaceRoot, resolveSafePath } = workspaceContext;
+  const { workspaceRoot, ownerKey, resolveSafePath } = workspaceContext;
+
+  registerDownloadResource(server, workspaceContext);
 
   server.registerTool(
     "list_files",
@@ -379,6 +545,100 @@ function registerTools(server, workspaceContext) {
           bytes: data.byteLength,
           content
         }
+      };
+    }
+  );
+
+  server.registerTool(
+    "download_file",
+    {
+      title: "Descargar archivo binario",
+      description:
+        "Emite una referencia MCP resource_link para transferir un archivo binario del workspace al host (p. ej. ChatGPT) sin enviar Base64 al contexto del modelo. El host debe resolver la URI con resources/read.",
+      inputSchema: {
+        relative_path: z.string().min(1)
+      },
+      outputSchema: {
+        relative_path: z.string(),
+        file_name: z.string(),
+        bytes: z.number().int().nonnegative(),
+        mime_type: z.string(),
+        sha256: z.string(),
+        uri: z.string(),
+        expires_at: z.string()
+      }
+    },
+    async ({ relative_path }) => {
+      purgeExpiredDownloadTokens();
+
+      const fullPath = await resolveSafePath(relative_path);
+      const st = await fs.stat(fullPath);
+      if (!st.isFile()) {
+        throw new Error("relative_path debe ser un archivo.");
+      }
+      if (st.size > DOWNLOAD_MAX_BYTES) {
+        throw new Error(
+          `Archivo demasiado grande para descarga (${st.size} bytes). Limite MCP_DOWNLOAD_MAX_BYTES=${DOWNLOAD_MAX_BYTES}.`
+        );
+      }
+
+      const data = await fs.readFile(fullPath);
+      const fileName = path.basename(fullPath);
+      const mimeType = guessMimeType(fileName);
+      const digest = sha256Hex(data);
+      const token = randomUUID().replace(/-/g, "");
+      const expiresAt = Date.now() + DOWNLOAD_TOKEN_TTL_MS;
+      const uri = buildDownloadUri(token);
+      const safeRelativePath = toPosixRelative(normalizeRelativePath(relative_path));
+
+      downloadTokens.set(token, {
+        ownerKey,
+        relativePath: safeRelativePath,
+        fileName,
+        mimeType,
+        bytes: data.byteLength,
+        sha256: digest,
+        expiresAt
+      });
+
+      const expiresAtIso = new Date(expiresAt).toISOString();
+      const structured = {
+        relative_path: safeRelativePath,
+        file_name: fileName,
+        bytes: data.byteLength,
+        mime_type: mimeType,
+        sha256: digest,
+        uri,
+        expires_at: expiresAtIso
+      };
+
+      auditEvent({
+        tool: "download_file",
+        email: ownerKey,
+        relative_path: safeRelativePath,
+        result: "ok",
+        bytes: data.byteLength,
+        sha256: digest,
+        mime_type: mimeType,
+        expires_at: expiresAtIso
+      });
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Download ready: ${fileName} (${data.byteLength} bytes, ${mimeType}, sha256=${digest}). Use the resource_link; do not expect Base64 in model context.`
+          },
+          {
+            type: "resource_link",
+            uri,
+            name: fileName,
+            mimeType,
+            size: data.byteLength,
+            description: "Authenticated workspace binary download reference"
+          }
+        ],
+        structuredContent: structured
       };
     }
   );
@@ -694,6 +954,8 @@ app.get("/health", (_req, res) => {
     port: PORT,
     workspacesRoot: WORKSPACES_ROOT,
     maxInlineBytes: MAX_INLINE_BYTES,
+    downloadMaxBytes: DOWNLOAD_MAX_BYTES,
+    downloadTokenTtlMs: DOWNLOAD_TOKEN_TTL_MS,
     oauthIssuer: OAUTH_ISSUER,
     time: new Date().toISOString()
   });
@@ -710,7 +972,9 @@ function getHeaderSessionId(req) {
 function createSessionContext(workspaceInfo) {
   let initializedSessionId = "";
   const workspaceContext = {
+    ownerKey: workspaceInfo.ownerKey,
     workspaceRoot: workspaceInfo.workspaceRoot,
+    workspaceRootReal: workspaceInfo.workspaceRootReal,
     resolveSafePath: createPathResolver(workspaceInfo.workspaceRoot, workspaceInfo.workspaceRootReal)
   };
   const server = createMcpServer(workspaceContext);

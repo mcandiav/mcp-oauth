@@ -6,6 +6,12 @@ Este proyecto nace como copia/evolución de `docs-mcp`, pero cambia el requisito
 
 Este `README.md` es la fuente de verdad técnica del proyecto `mcp-oauth`. Si el código no cumple lo descrito aquí, el proyecto está incompleto.
 
+## Bitácora de cambios
+
+| Fecha | Cambio | Rol | Motivo | Impacto | Sección |
+|---|---|---|---|---|---|
+| 2026-12-09 | Se agrega tool `download_file` + `resources/read` para transferencia binaria vía `resource_link` sin Base64 en el contexto del modelo. | Programador | Permitir materialización de archivos (p. ej. MP4) en el sandbox de ChatGPT. | Nueva tool; vars `MCP_DOWNLOAD_*`; Speckit `specs/001-download-file/`. Deploy collab pendiente de aprobación. | 10, 12, 14 |
+
 ---
 
 ## 1. Objetivo funcional
@@ -269,10 +275,12 @@ MCP_WORKSPACES_CONTAINER_PATH=/workspaces
 MCP_WORKSPACES_ROOT=/workspaces
 
 MCP_MAX_INLINE_BYTES=1000000
+MCP_DOWNLOAD_MAX_BYTES=50000000
+MCP_DOWNLOAD_TOKEN_TTL_MS=900000
 MCP_HTTP_JSON_LIMIT=25mb
 
 MCP_AUTH_MODE=oauth
-MCP_PUBLIC_URL=https://mcpdocs.at-once.cl/mcp
+MCP_PUBLIC_URL=https://docs.at-once.cl/mcp
 
 OAUTH_ISSUER=https://at-once.cloudflareaccess.com
 OAUTH_AUDIENCE=replace-with-cloudflare-access-aud-tag
@@ -318,7 +326,8 @@ El servidor debe exponer al menos estas tools, todas operando dentro del workspa
 | Tool | Propósito |
 |---|---|
 | `list_files` | Lista archivos dentro del workspace del usuario. |
-| `read_file` | Lee contenido dentro del workspace del usuario. |
+| `read_file` | Lee contenido dentro del workspace del usuario (texto o Base64 inline). |
+| `download_file` | Emite un `resource_link` temporal para transferir un archivo binario al host MCP sin Base64 en el contexto del modelo. El host debe resolver la URI con `resources/read`. |
 | `write_file` | Crea o reemplaza archivos dentro del workspace del usuario. |
 | `delete_path` | Borra archivos o carpetas dentro del workspace del usuario. |
 | `make_dir` | Crea directorios dentro del workspace del usuario. |
@@ -332,6 +341,26 @@ El servidor debe exponer al menos estas tools, todas operando dentro del workspa
 Cada tool debe declarar `inputSchema` y `outputSchema`.
 
 Si ChatGPT muestra la advertencia `ESQUEMA DE SALIDA RECOMENDADO`, la tool se considera incompleta.
+
+### 12.1 `download_file` (transferencia binaria)
+
+Contrato detallado: `specs/001-download-file/contracts/download_file.md`.
+
+Comportamiento:
+
+1. El cliente pasa solo `relative_path` dentro del workspace autenticado.
+2. El servidor valida path, tamaño (`MCP_DOWNLOAD_MAX_BYTES`), calcula SHA-256 y MIME.
+3. Emite URI opaca `mcp-oauth://files/{token}` con TTL (`MCP_DOWNLOAD_TOKEN_TTL_MS`).
+4. La respuesta incluye metadatos + bloque `resource_link` (sin Base64 en `structuredContent`).
+5. Cuando el host llama `resources/read`, el servidor revalida auth/ownership/TTL/path/SHA-256 y entrega `blob` solo en ese canal.
+
+Reglas:
+
+- No sustituye a `read_file`.
+- No crea enlaces HTTPS públicos.
+- No expone rutas absolutas internas.
+- Mostrar solo metadatos o un link **no** cuenta como transferencia exitosa: hace falta materialización real en el sandbox del host.
+- Si el host ChatGPT no materializa el recurso, el resultado es **NO GO** (ver `specs/001-download-file/research.md`).
 
 ---
 
@@ -370,6 +399,8 @@ El proyecto se considera aceptado cuando:
 - [ ] todas las tools usan el workspace calculado por request;
 - [ ] ninguna tool usa una raíz global compartida como workspace final;
 - [ ] todas las tools tienen `outputSchema`;
+- [ ] `download_file` existe, declara `outputSchema` y no incluye Base64 del archivo en `structuredContent`;
+- [ ] `resources/read` sirve URIs `mcp-oauth://files/{token}` solo al owner autenticado y no expirado;
 - [ ] `git_add`, `git_commit` y `git_push` existen si se habilita operacion Git de escritura;
 - [ ] `git_add` y `git_commit` requieren `MCP_GIT_WRITE_ENABLED=true`;
 - [ ] `git_push` requiere `MCP_GIT_WRITE_ENABLED=true` y `MCP_GIT_PUSH_ENABLED=true`;
