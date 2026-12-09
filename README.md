@@ -10,6 +10,7 @@ Este `README.md` es la fuente de verdad técnica del proyecto `mcp-oauth`. Si el
 
 | Fecha | Cambio | Rol | Motivo | Impacto | Sección |
 |---|---|---|---|---|---|
+| 2026-12-09 | Compatibilidad de permisos con Nextcloud sobre `/srv/workspace`: umask `002`, dirs `2775`, files `664`, contenedor `USER 33:33`. | Programador | MCP creaba dirs/files root/2755/644 incompatibles con escritura Nextcloud (33:33). | `server.mjs`, `Dockerfile`, `VERSION` 1.0.1. Requiere repair one-shot de objetos ya creados como root. | 8, 10, 19 |
 | 2026-12-09 | Se agrega tool `download_file` + `resources/read` para transferencia binaria vía `resource_link` sin Base64 en el contexto del modelo. | Programador | Permitir materialización de archivos (p. ej. MP4) en el sandbox de ChatGPT. | Nueva tool; vars `MCP_DOWNLOAD_*`; Speckit `specs/001-download-file/`. Deploy collab pendiente de aprobación. | 10, 12, 14 |
 
 ---
@@ -236,6 +237,51 @@ El usuario/IA puede elegir una ruta relativa dentro de su espacio.
 El servidor elige la raíz absoluta del workspace.
 ```
 
+### 8.1 Permisos compartidos con Nextcloud
+
+En collab, `mcp-oauth` y Nextcloud comparten el bind host `/srv/workspace`.
+
+Contrato de escritura del MCP:
+
+| Objeto | Modo | Propietario objetivo |
+|---|---|---|
+| Directorios | `2775` (setgid) | UID/GID `MCP_SHARED_FS_UID`/`MCP_SHARED_FS_GID` (default `33:33`) cuando el proceso puede `chown` |
+| Archivos ordinarios | `664` | Idem |
+
+Comportamiento del proceso:
+
+1. Al iniciar aplica `process.umask(0o002)` y registra uid/gid/umask efectivos en logs y `/health`.
+2. Toda creación de directorio (`WORKSPACES_ROOT`, workspace por email, `make_dir`, padres de `write_file`) usa `ensureSharedDir` → `chmod 2775`.
+3. Toda escritura de archivo ordinario (`write_file`) usa `chmod 664` tras `writeFile`.
+4. Si el proceso corre como root, también intenta `chown` al UID/GID compartido. El `Dockerfile` ejecuta como `USER 33:33` para alinear ownership sin root.
+
+El aislamiento multiusuario OAuth no cambia: cada email sigue limitado a su subcarpeta.
+
+Orden recomendado en collab:
+
+1. Inspección VP de ownership/permisos actuales.
+2. Repair one-shot de objetos ya creados como root (**antes** o junto al primer deploy con `USER 33:33`; si no, el MCP no podrá escribir en dirs `2755` root).
+3. Deploy de la imagen nueva.
+4. Prueba bidireccional.
+
+Reparación one-shot (solo tras VP y aprobación; ejemplo):
+
+```bash
+# EN collab — inspección previa (no destructiva)
+find /srv/workspace -maxdepth 2 -printf '%M %u %g %p\n' | head
+
+# EN collab — repair (requiere Procede)
+chown -R 33:33 /srv/workspace
+find /srv/workspace -type d -exec chmod 2775 {} +
+find /srv/workspace -type f -exec chmod 664 {} +
+```
+
+Prueba bidireccional esperada tras deploy:
+
+1. MCP crea archivo → Nextcloud lo edita.
+2. Nextcloud crea archivo en el workspace del usuario → MCP lo lee/escribe.
+3. `stat` muestra grupo `33`, dirs `2775`, files `664`.
+
 ---
 
 ## 9. Creación automática de workspace
@@ -277,6 +323,8 @@ MCP_WORKSPACES_ROOT=/workspaces
 MCP_MAX_INLINE_BYTES=1000000
 MCP_DOWNLOAD_MAX_BYTES=50000000
 MCP_DOWNLOAD_TOKEN_TTL_MS=900000
+MCP_SHARED_FS_UID=33
+MCP_SHARED_FS_GID=33
 MCP_HTTP_JSON_LIMIT=25mb
 
 MCP_AUTH_MODE=oauth
@@ -453,6 +501,19 @@ Este README debe actualizarse antes o junto con cualquier cambio relevante de:
 - comportamiento multiusuario.
 
 Si existe contradicción entre código y README, el entregable no debe considerarse cerrado hasta corregir la contradicción.
+
+---
+
+## 19. Versionado de producto
+
+- Archivo `VERSION` = fuente de verdad del producto MCP.
+- Subject de commit/deploy EasyPanel:
+
+```text
+[V<VERSION>@<hash_corto>] <brief description>
+```
+
+Ejemplo: `[V1.0.1@abc1234] fix: shared workspace permissions for Nextcloud`
 
 ---
 
