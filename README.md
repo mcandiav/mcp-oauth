@@ -10,6 +10,7 @@ Este `README.md` es la fuente de verdad técnica del proyecto `mcp-oauth`. Si el
 
 | Fecha | Cambio | Rol | Motivo | Impacto | Sección |
 |---|---|---|---|---|---|
+| 2026-12-09 | `chmod`/`chown` compartidos pasan a best-effort (`EPERM`/`EACCES` no tumba la request). | Programador | Con `USER 33:33`, `chmod` sobre dirs aún owned por root rompía todo MCP (`EPERM`). | `VERSION` 1.0.2. Repair one-shot de ownership sigue recomendado. | 8.1 |
 | 2026-12-09 | Compatibilidad de permisos con Nextcloud sobre `/srv/workspace`: umask `002`, dirs `2775`, files `664`, contenedor `USER 33:33`. | Programador | MCP creaba dirs/files root/2755/644 incompatibles con escritura Nextcloud (33:33). | `server.mjs`, `Dockerfile`, `VERSION` 1.0.1. Requiere repair one-shot de objetos ya creados como root. | 8, 10, 19 |
 | 2026-12-09 | Se agrega tool `download_file` + `resources/read` para transferencia binaria vía `resource_link` sin Base64 en el contexto del modelo. | Programador | Permitir materialización de archivos (p. ej. MP4) en el sandbox de ChatGPT. | Nueva tool; vars `MCP_DOWNLOAD_*`; Speckit `specs/001-download-file/`. Deploy collab pendiente de aprobación. | 10, 12, 14 |
 
@@ -251,9 +252,10 @@ Contrato de escritura del MCP:
 Comportamiento del proceso:
 
 1. Al iniciar aplica `process.umask(0o002)` y registra uid/gid/umask efectivos en logs y `/health`.
-2. Toda creación de directorio (`WORKSPACES_ROOT`, workspace por email, `make_dir`, padres de `write_file`) usa `ensureSharedDir` → `chmod 2775`.
-3. Toda escritura de archivo ordinario (`write_file`) usa `chmod 664` tras `writeFile`.
+2. Toda creación de directorio (`WORKSPACES_ROOT`, workspace por email, `make_dir`, padres de `write_file`) usa `ensureSharedDir` → intenta `chmod 2775`.
+3. Toda escritura de archivo ordinario (`write_file`) intenta `chmod 664` tras `writeFile`.
 4. Si el proceso corre como root, también intenta `chown` al UID/GID compartido. El `Dockerfile` ejecuta como `USER 33:33` para alinear ownership sin root.
+5. Si `chmod`/`chown` falla con `EPERM`/`EACCES` (p. ej. dir histórico owned por root), la operación continúa: no se aborta la request MCP.
 
 El aislamiento multiusuario OAuth no cambia: cada email sigue limitado a su subcarpeta.
 

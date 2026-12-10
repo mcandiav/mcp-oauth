@@ -241,6 +241,19 @@ async function applySharedOwnership(targetPath) {
   await fs.chown(targetPath, SHARED_FS_UID, SHARED_FS_GID);
 }
 
+async function tryApplySharedMode(targetPath, mode) {
+  try {
+    const st = await fs.stat(targetPath);
+    if ((st.mode & 0o7777) === mode) return;
+    await fs.chmod(targetPath, mode);
+  } catch (error) {
+    if (error && (error.code === "EPERM" || error.code === "EACCES")) {
+      return;
+    }
+    throw error;
+  }
+}
+
 async function ensureSharedDir(dirPath, { recursive = true } = {}) {
   await fs.mkdir(dirPath, { recursive, mode: SHARED_DIR_MODE });
 
@@ -252,7 +265,7 @@ async function ensureSharedDir(dirPath, { recursive = true } = {}) {
     if (current !== rootResolved && !ensureWithinRoot(current, rootResolved)) {
       break;
     }
-    await fs.chmod(current, SHARED_DIR_MODE);
+    await tryApplySharedMode(current, SHARED_DIR_MODE);
     await applySharedOwnership(current).catch(() => {});
     if (current === rootResolved) break;
     const parent = path.dirname(current);
@@ -264,7 +277,7 @@ async function ensureSharedDir(dirPath, { recursive = true } = {}) {
 }
 
 async function ensureSharedFile(filePath) {
-  await fs.chmod(filePath, SHARED_FILE_MODE);
+  await tryApplySharedMode(filePath, SHARED_FILE_MODE);
   await applySharedOwnership(filePath).catch(() => {});
 }
 
