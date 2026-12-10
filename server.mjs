@@ -21,11 +21,11 @@ const WORKSPACES_ROOT = path.resolve(process.env.MCP_WORKSPACES_ROOT ?? process.
 const MAX_INLINE_BYTES = Number(process.env.MCP_MAX_INLINE_BYTES ?? 1_000_000);
 const DOWNLOAD_MAX_BYTES = Number(process.env.MCP_DOWNLOAD_MAX_BYTES ?? 50_000_000);
 const DOWNLOAD_TOKEN_TTL_MS = Number(process.env.MCP_DOWNLOAD_TOKEN_TTL_MS ?? 15 * 60 * 1000);
-const SHARED_FS_UID = Number(process.env.MCP_SHARED_FS_UID ?? 33);
-const SHARED_FS_GID = Number(process.env.MCP_SHARED_FS_GID ?? 33);
-const SHARED_DIR_MODE = 0o2775;
-const SHARED_FILE_MODE = 0o664;
-const PROCESS_UMASK = 0o002;
+const SHARED_FS_UID = Number(process.env.MCP_SHARED_FS_UID ?? 1000);
+const SHARED_FS_GID = Number(process.env.MCP_SHARED_FS_GID ?? 1000);
+const SHARED_DIR_MODE = 0o2770;
+const SHARED_FILE_MODE = 0o660;
+const PROCESS_UMASK = 0o007;
 const PREVIOUS_UMASK = process.umask(PROCESS_UMASK);
 const GIT_WRITE_ENABLED = (process.env.MCP_GIT_WRITE_ENABLED ?? "").trim() === "true";
 const GIT_PUSH_ENABLED = (process.env.MCP_GIT_PUSH_ENABLED ?? "").trim() === "true";
