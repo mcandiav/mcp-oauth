@@ -1,7 +1,7 @@
 {
-  "name": "mcp-oauth",
-  "version": "1.0.2",
-  "description": "MCP HTTP multiusuario con OAuth y workspaces aislados",
+  "name": "docs-mcp",
+  "version": "1.0.0",
+  "description": "MCP de documentacion para ChatGPT",
   "type": "module",
   "main": "server.mjs",
   "scripts": {

@@ -21,12 +21,6 @@ const WORKSPACES_ROOT = path.resolve(process.env.MCP_WORKSPACES_ROOT ?? process.
 const MAX_INLINE_BYTES = Number(process.env.MCP_MAX_INLINE_BYTES ?? 1_000_000);
 const DOWNLOAD_MAX_BYTES = Number(process.env.MCP_DOWNLOAD_MAX_BYTES ?? 50_000_000);
 const DOWNLOAD_TOKEN_TTL_MS = Number(process.env.MCP_DOWNLOAD_TOKEN_TTL_MS ?? 15 * 60 * 1000);
-const SHARED_FS_UID = Number(process.env.MCP_SHARED_FS_UID ?? 33);
-const SHARED_FS_GID = Number(process.env.MCP_SHARED_FS_GID ?? 33);
-const SHARED_DIR_MODE = 0o2775;
-const SHARED_FILE_MODE = 0o664;
-const PROCESS_UMASK = 0o002;
-const PREVIOUS_UMASK = process.umask(PROCESS_UMASK);
 const GIT_WRITE_ENABLED = (process.env.MCP_GIT_WRITE_ENABLED ?? "").trim() === "true";
 const GIT_PUSH_ENABLED = (process.env.MCP_GIT_PUSH_ENABLED ?? "").trim() === "true";
 const OAUTH_ISSUER = process.env.OAUTH_ISSUER?.trim() || "";
@@ -36,14 +30,6 @@ const OAUTH_REQUIRED_SCOPES = (process.env.OAUTH_REQUIRED_SCOPES ?? "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
-
-function getProcessIdentity() {
-  const uid = typeof process.getuid === "function" ? process.getuid() : null;
-  const gid = typeof process.getgid === "function" ? process.getgid() : null;
-  const euid = typeof process.geteuid === "function" ? process.geteuid() : null;
-  const egid = typeof process.getegid === "function" ? process.getegid() : null;
-  return { uid, gid, euid, egid, umask: PROCESS_UMASK, previousUmask: PREVIOUS_UMASK };
-}
 
 /** @type {Map<string, { ownerKey: string, relativePath: string, fileName: string, mimeType: string, bytes: number, sha256: string, expiresAt: number }>} */
 const downloadTokens = new Map();
@@ -186,7 +172,7 @@ async function getWorkspaceForRequest(req, res) {
 
   const workspaceName = normalizeWorkspaceNameFromEmail(auth.email);
   const workspaceRoot = path.resolve(WORKSPACES_ROOT, workspaceName);
-  await ensureSharedDir(workspaceRoot, { recursive: true });
+  await fs.mkdir(workspaceRoot, { recursive: true });
   const workspaceRootReal = await fs.realpath(workspaceRoot);
 
   return {
@@ -233,52 +219,6 @@ function normalizeRelativePath(relativePath, { allowWorkspaceRoot = false } = {}
 function ensureWithinRoot(candidatePath, rootPath) {
   const rootWithSep = rootPath.endsWith(path.sep) ? rootPath : rootPath + path.sep;
   return candidatePath === rootPath || candidatePath.startsWith(rootWithSep);
-}
-
-async function applySharedOwnership(targetPath) {
-  if (typeof process.getuid !== "function" || process.getuid() !== 0) return;
-  if (!Number.isInteger(SHARED_FS_UID) || !Number.isInteger(SHARED_FS_GID)) return;
-  await fs.chown(targetPath, SHARED_FS_UID, SHARED_FS_GID);
-}
-
-async function tryApplySharedMode(targetPath, mode) {
-  try {
-    const st = await fs.stat(targetPath);
-    if ((st.mode & 0o7777) === mode) return;
-    await fs.chmod(targetPath, mode);
-  } catch (error) {
-    if (error && (error.code === "EPERM" || error.code === "EACCES")) {
-      return;
-    }
-    throw error;
-  }
-}
-
-async function ensureSharedDir(dirPath, { recursive = true } = {}) {
-  await fs.mkdir(dirPath, { recursive, mode: SHARED_DIR_MODE });
-
-  const resolvedDir = path.resolve(dirPath);
-  const rootResolved = path.resolve(WORKSPACES_ROOT);
-  let current = resolvedDir;
-
-  while (true) {
-    if (current !== rootResolved && !ensureWithinRoot(current, rootResolved)) {
-      break;
-    }
-    await tryApplySharedMode(current, SHARED_DIR_MODE);
-    await applySharedOwnership(current).catch(() => {});
-    if (current === rootResolved) break;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
-  }
-
-  return resolvedDir;
-}
-
-async function ensureSharedFile(filePath) {
-  await tryApplySharedMode(filePath, SHARED_FILE_MODE);
-  await applySharedOwnership(filePath).catch(() => {});
 }
 
 function toPosixRelative(p) {
@@ -723,11 +663,10 @@ function registerTools(server, workspaceContext) {
     async ({ relative_path, content, encoding, create_dirs }) => {
       const fullPath = await resolveSafePath(relative_path);
       if (create_dirs) {
-        await ensureSharedDir(path.dirname(fullPath), { recursive: true });
+        await fs.mkdir(path.dirname(fullPath), { recursive: true });
       }
       const buf = encoding === "utf8" ? Buffer.from(content, "utf8") : Buffer.from(content, "base64");
-      await fs.writeFile(fullPath, buf, { mode: SHARED_FILE_MODE });
-      await ensureSharedFile(fullPath);
+      await fs.writeFile(fullPath, buf);
 
       return {
         content: [
@@ -802,7 +741,7 @@ function registerTools(server, workspaceContext) {
     },
     async ({ relative_dir, recursive }) => {
       const fullPath = await resolveSafePath(relative_dir);
-      await ensureSharedDir(fullPath, { recursive });
+      await fs.mkdir(fullPath, { recursive });
       return {
         content: [{ type: "text", text: `Directorio creado: ${relative_dir}` }],
         structuredContent: { relative_dir, created: true }
@@ -1008,7 +947,6 @@ function createMcpServer(workspaceContext) {
 }
 
 app.get("/health", (_req, res) => {
-  const identity = getProcessIdentity();
   res.json({
     ok: true,
     service: "mcp-oauth",
@@ -1018,11 +956,6 @@ app.get("/health", (_req, res) => {
     maxInlineBytes: MAX_INLINE_BYTES,
     downloadMaxBytes: DOWNLOAD_MAX_BYTES,
     downloadTokenTtlMs: DOWNLOAD_TOKEN_TTL_MS,
-    sharedFsUid: SHARED_FS_UID,
-    sharedFsGid: SHARED_FS_GID,
-    sharedDirMode: SHARED_DIR_MODE.toString(8),
-    sharedFileMode: SHARED_FILE_MODE.toString(8),
-    process: identity,
     oauthIssuer: OAUTH_ISSUER,
     time: new Date().toISOString()
   });
@@ -1172,11 +1105,7 @@ try {
 }
 
 app.listen(PORT, HOST, async () => {
-  const identity = getProcessIdentity();
-  await ensureSharedDir(WORKSPACES_ROOT, { recursive: true });
+  await fs.mkdir(WORKSPACES_ROOT, { recursive: true });
   console.log(`mcp-oauth listening on http://${HOST}:${PORT}`);
   console.log(`MCP endpoint available at http://${HOST}:${PORT}/mcp`);
-  console.log(
-    `shared-fs identity uid=${identity.uid} gid=${identity.gid} euid=${identity.euid} egid=${identity.egid} umask=${identity.umask.toString(8)} target=${SHARED_FS_UID}:${SHARED_FS_GID} dir=${SHARED_DIR_MODE.toString(8)} file=${SHARED_FILE_MODE.toString(8)}`
-  );
 });
