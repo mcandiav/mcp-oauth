@@ -1,8 +1,6 @@
 FROM node:22-alpine
 
-RUN apk add --no-cache git \
-  && addgroup -g 33 -S shared \
-  && adduser -u 33 -S -G shared -H -D shared
+RUN apk add --no-cache git
 
 WORKDIR /app
 
@@ -12,9 +10,9 @@ RUN npm install --omit=dev
 
 COPY . .
 
-RUN chown -R shared:shared /app
+RUN chown -R 1000:1000 /app
 
-USER 33:33
+USER 1000:1000
 
 EXPOSE 8787
 
